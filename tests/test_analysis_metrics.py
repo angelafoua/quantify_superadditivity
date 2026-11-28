@@ -82,9 +82,17 @@ class TestFactorialCells:
             assign_factorial_cells(df)
 
     def test_unknown_topology_raises(self):
-        df = _table(["iid", "dirichlet_semantic"], ["watts_strogatz", "sbm"])
-        with pytest.raises(ValueError, match="watts_strogatz"):
+        df = _table(["iid", "dirichlet_semantic"], ["exponential", "sbm"])
+        with pytest.raises(ValueError, match="exponential"):
             assign_factorial_cells(df)
+
+    def test_watts_strogatz_is_community_level(self):
+        """The robustness check's ER vs Watts-Strogatz 2x2 can be analysed."""
+        df = _table(
+            ["iid", "dirichlet_semantic", "iid", "dirichlet_semantic"],
+            ["erdos_renyi", "erdos_renyi", "watts_strogatz", "watts_strogatz"],
+        )
+        assert list(assign_factorial_cells(df)) == ["A", "B", "C", "D"]
 
     def test_more_than_two_data_levels_raises(self):
         df = _table(

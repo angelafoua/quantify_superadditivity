@@ -1,5 +1,7 @@
 # Robustness checks: different datasets, models, and heterogeneity types.
 # Verifies that superadditivity is not an artifact of one specific setup.
+# Each cell is written to outputs/robustness_<check>/<data>_<network>/;
+# analyse a check with --results_dir outputs/robustness_<check>.
 
 experiment_name: robustness_check
 
@@ -29,7 +31,9 @@ checks:
     network_levels: [erdos_renyi, watts_strogatz]
     model: resnet18
 
-run_seeds: [42]
+# >= 3 run seeds: the interaction test pairs runs by run_seed and needs
+# at least 3 to give a confidence interval and p-value for I.
+run_seeds: [42, 123, 456]
 graph_seeds: [100]
 
 training: default
