@@ -1,6 +1,6 @@
 topology: watts_strogatz
 n_clients: ${n_clients}
 n_communities: ${n_communities}
-k_neighbors: 8
+k_neighbors: 4  # matches ER and sbm_medium density (about 4 edges per client at n_clients=16)
 rewire_prob: 0.1
 seed: ${graph_seed}

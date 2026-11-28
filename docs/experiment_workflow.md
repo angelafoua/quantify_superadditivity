@@ -255,6 +255,8 @@ python scripts/run_sweep.py --experiment pout_sweep_emnist
 
 # Robustness checks (different datasets, models, topologies)
 python scripts/run_sweep.py --experiment robustness_check
+# Each check is its own 2x2 under outputs/robustness_<check>/; analyse one at a time:
+python scripts/run_analysis.py --results_dir outputs/robustness_quantity_skew_control
 ```
 
 **Experiment configs** (under [`configs/experiment/`](../configs/experiment/)):

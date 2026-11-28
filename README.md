@@ -79,7 +79,7 @@ tests/                 # Unit + integration tests
 | `core_factorial` | 2×2 interaction test | 60 |
 | `extended_grid` | 4×4 dose-response | 240 |
 | `pout_sweep` | I(α,β) surface mapping | 288 |
-| `robustness_check` | Dataset/model/topology variants | ~120 |
+| `robustness_check` | Dataset/model/topology variants | 60 |
 
 ## Critical Invariants
 

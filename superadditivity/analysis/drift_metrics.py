@@ -300,8 +300,12 @@ CELL_LABELS = {
 
 #: Topologies treated as the dense (no community structure) level.
 DENSE_TOPOLOGIES = frozenset({"erdos_renyi", "er", "dense", "complete"})
-#: Topologies treated as the community-structured level.
-COMMUNITY_TOPOLOGIES = frozenset({"sbm", "ring_of_cliques", "community"})
+#: Topologies treated as the community-structured level. Watts-Strogatz
+#: counts as community-structured: its nominal communities are contiguous
+#: blocks of the ring, and with k_neighbors=4 (configs/graph/watts_strogatz.yaml,
+#: n_clients=16) about 56% of edges stay inside a block (sbm_medium ~61%,
+#: erdos_renyi ~18%). Larger k_neighbors spans several blocks and weakens this.
+COMMUNITY_TOPOLOGIES = frozenset({"sbm", "ring_of_cliques", "watts_strogatz", "community"})
 
 
 def _is_iid(label: str) -> bool:

@@ -270,6 +270,56 @@ def run_pout_sweep(cfg: dict, resume: bool = False) -> None:
     )
 
 
+def robustness_overrides(
+    cfg: dict, check_name: str, data_level: str, network_level: str,
+    run_seed: int, graph_seed: int,
+) -> list:
+    """Hydra overrides for one robustness-check run.
+
+    Each (data level, network level) cell gets its own folder,
+    ``robustness_<check>/<data>_<network>``, so the four cells of a check
+    never share a run directory.
+    """
+    check_cfg = cfg["checks"][check_name]
+    return [
+        f"data={data_level}",
+        f"graph={network_level}",
+        f"model={check_cfg['model']}",
+        f"training={cfg['training']}",
+        f"run_seed={run_seed}",
+        f"graph_seed={graph_seed}",
+        f"experiment_name=robustness_{check_name}/{data_level}_{network_level}",
+    ]
+
+
+def run_robustness_check(cfg: dict, resume: bool = False) -> None:
+    """Run every 2x2 sub-experiment of the robustness check."""
+    logger.info("Robustness check: running each sub-experiment...")
+    for check_name, check_cfg in cfg["checks"].items():
+        logger.info("Sub-experiment: %s", check_name)
+        for data_level in check_cfg["data_levels"]:
+            for network_level in check_cfg["network_levels"]:
+                for run_seed in cfg["run_seeds"]:
+                    for graph_seed in cfg["graph_seeds"]:
+                        label = (
+                            f"robustness_{check_name}, data={data_level}, "
+                            f"net={network_level}, rs={run_seed}, gs={graph_seed}"
+                        )
+                        run_cfg = _build_config(robustness_overrides(
+                            cfg, check_name, data_level, network_level,
+                            run_seed, graph_seed,
+                        ))
+                        status = _run_status(run_cfg) if resume else "new"
+                        if status == "complete":
+                            logger.info("SKIP (complete): %s", _run_dir(run_cfg))
+                            continue
+                        if status == "interrupted":
+                            logger.info("RESUME (from checkpoint): %s", _run_dir(run_cfg))
+                        else:
+                            logger.info("START (new): %s", _run_dir(run_cfg))
+                        _run_single(run_cfg, label)
+
+
 def _build_config(overrides: list) -> "DictConfig":
     """Build a Hydra config from overrides."""
     from hydra import compose, initialize_config_dir
@@ -314,37 +364,7 @@ def main() -> None:
         elif args.experiment.startswith("pout_sweep"):
             run_pout_sweep(cfg, resume=args.resume)
         elif args.experiment == "robustness_check":
-            logger.info("Robustness check: running each sub-experiment...")
-
-            for check_name, check_cfg in cfg["checks"].items():
-                logger.info("Sub-experiment: %s", check_name)
-                for data_level in check_cfg["data_levels"]:
-                    for network_level in check_cfg["network_levels"]:
-                        for run_seed in cfg["run_seeds"]:
-                            for graph_seed in cfg["graph_seeds"]:
-                                label = (
-                                    f"robustness_{check_name}, data={data_level}, "
-                                    f"net={network_level}, rs={run_seed}, gs={graph_seed}"
-                                )
-                                overrides = [
-                                    f"data={data_level}",
-                                    f"graph={network_level}",
-                                    f"model={check_cfg['model']}",
-                                    f"training={cfg['training']}",
-                                    f"run_seed={run_seed}",
-                                    f"graph_seed={graph_seed}",
-                                    f"experiment_name=robustness_{check_name}",
-                                ]
-                                run_cfg = _build_config(overrides)
-                                status = _run_status(run_cfg) if args.resume else "new"
-                                if status == "complete":
-                                    logger.info("SKIP (complete): %s", _run_dir(run_cfg))
-                                    continue
-                                if status == "interrupted":
-                                    logger.info("RESUME (from checkpoint): %s", _run_dir(run_cfg))
-                                else:
-                                    logger.info("START (new): %s", _run_dir(run_cfg))
-                                _run_single(run_cfg, label)
+            run_robustness_check(cfg, resume=args.resume)
     except SweepFailedError:
         sys.exit(1)
 
