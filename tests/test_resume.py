@@ -484,6 +484,89 @@ class TestSweepFailFast:
         assert _has_resume_checkpoint(cfg)
         assert _run_status(cfg) == "interrupted"
 
+    @staticmethod
+    def _cleanup_fixture(tmp_path, complete: bool):
+        """Run dir with resume + community checkpoints; optionally finished."""
+        from omegaconf import OmegaConf
+
+        cfg = OmegaConf.create({
+            "output_dir": str(tmp_path),
+            "run_seed": 42,
+            "graph_seed": 100,
+            "training": {"total_rounds": 500},
+        })
+        run_dir = tmp_path / "seed_42_graph_100"
+        resume_dir = run_dir / "resume_checkpoints"
+        resume_dir.mkdir(parents=True)
+        (resume_dir / "resume_ckpt_r0450.pt").write_bytes(b"x" * 10)
+        (resume_dir / "resume_ckpt_r0499.pt").write_bytes(b"x" * 20)
+        comm_dir = run_dir / "checkpoints"
+        comm_dir.mkdir()
+        (comm_dir / "checkpoint_r0499_c0.pt").write_bytes(b"model")
+        if complete:
+            save_json({"total_rounds": 500}, run_dir / "summary.json")
+            (run_dir / "drift_metrics.h5").write_bytes(b"HDF5")
+        return cfg, run_dir
+
+    def test_cleanup_removes_resume_checkpoints_of_finished_run(self, tmp_path):
+        from scripts.run_sweep import _remove_resume_checkpoints, _run_status
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=True)
+        assert _remove_resume_checkpoints(cfg) == 30
+        assert not (run_dir / "resume_checkpoints").exists()
+        # Results and community checkpoints are kept; run still counts as done.
+        assert (run_dir / "summary.json").exists()
+        assert (run_dir / "drift_metrics.h5").exists()
+        assert (run_dir / "checkpoints" / "checkpoint_r0499_c0.pt").exists()
+        assert _run_status(cfg) == "complete"
+
+    def test_cleanup_never_touches_unfinished_run(self, tmp_path):
+        """An interrupted run keeps its resume point."""
+        from scripts.run_sweep import _remove_resume_checkpoints, _run_status
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=False)
+        assert _remove_resume_checkpoints(cfg) == 0
+        assert len(list((run_dir / "resume_checkpoints").glob("*.pt"))) == 2
+        assert _run_status(cfg) == "interrupted"
+
+    def test_cleanup_requires_drift_metrics(self, tmp_path):
+        """summary.json alone (interrupted final save) is not enough."""
+        from scripts.run_sweep import _remove_resume_checkpoints
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=True)
+        (run_dir / "drift_metrics.h5").unlink()
+        assert _remove_resume_checkpoints(cfg) == 0
+        assert (run_dir / "resume_checkpoints" / "resume_ckpt_r0499.pt").exists()
+
+    def test_cleanup_keeps_unrelated_files(self, tmp_path):
+        from scripts.run_sweep import _remove_resume_checkpoints
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=True)
+        (run_dir / "resume_checkpoints" / "notes.txt").write_text("keep me")
+        _remove_resume_checkpoints(cfg)
+        assert (run_dir / "resume_checkpoints" / "notes.txt").exists()
+        assert not list((run_dir / "resume_checkpoints").glob("*.pt"))
+
+    def test_keep_resume_flag_skips_cleanup(self, tmp_path):
+        from scripts.run_sweep import _finish_skipped
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=True)
+        _finish_skipped(cfg, keep_resume=True)
+        assert len(list((run_dir / "resume_checkpoints").glob("*.pt"))) == 2
+        _finish_skipped(cfg, keep_resume=False)
+        assert not (run_dir / "resume_checkpoints").exists()
+
+    def test_run_single_cleans_up_after_success(self, tmp_path, monkeypatch):
+        import scripts.run_experiment as run_experiment
+        from scripts.run_sweep import _run_single
+
+        cfg, run_dir = self._cleanup_fixture(tmp_path, complete=True)
+        monkeypatch.setattr(run_experiment, "run", lambda c: None)
+        _run_single(cfg, "ok", keep_resume=True)
+        assert (run_dir / "resume_checkpoints").exists()
+        _run_single(cfg, "ok")
+        assert not (run_dir / "resume_checkpoints").exists()
+
     def test_failed_experiment_stops_sweep(self, tmp_path):
         """A SweepFailedError is raised when _run_single encounters an error."""
         from scripts.run_sweep import SweepFailedError, _run_single

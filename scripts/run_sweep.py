@@ -100,6 +100,44 @@ def _run_status(run_cfg: "DictConfig") -> str:
     return "new"
 
 
+def _remove_resume_checkpoints(run_cfg: "DictConfig") -> int:
+    """Delete a finished run's resume checkpoints; return the bytes freed.
+
+    Resume checkpoints hold every client's model and optimizer state
+    (~1.4 GB each for ResNet-18 x 16 clients) and are only needed to
+    continue an interrupted run. They are deleted only when
+    :func:`_is_complete` confirms ``summary.json`` and ``drift_metrics.h5``
+    were written, so an unfinished run never loses its resume point.
+    Results and community checkpoints (``checkpoints/``) are untouched.
+    """
+    if not _is_complete(run_cfg):
+        return 0
+    resume_dir = _run_dir(run_cfg) / "resume_checkpoints"
+    if not resume_dir.is_dir():
+        return 0
+    freed = 0
+    # Only the files TrainingCheckpointManager writes (incl. temp files of
+    # an interrupted save); anything else in the folder is left alone.
+    for pattern in ("resume_ckpt_r*.pt", "resume_ckpt_r*.pt.tmp"):
+        for path in resume_dir.glob(pattern):
+            freed += path.stat().st_size
+            path.unlink(missing_ok=True)
+    if not any(resume_dir.iterdir()):
+        resume_dir.rmdir()
+    if freed:
+        logger.info(
+            "Removed resume checkpoints (%.2f GB) from finished run: %s",
+            freed / 1e9, _run_dir(run_cfg),
+        )
+    return freed
+
+
+def _finish_skipped(run_cfg: "DictConfig", keep_resume: bool) -> None:
+    """Clean up a run skipped as complete (frees space from earlier sweeps)."""
+    if not keep_resume:
+        _remove_resume_checkpoints(run_cfg)
+
+
 def _write_error_log(run_cfg: "DictConfig", label: str, exc: Exception) -> None:
     """Write a structured error log to the run directory and to the console."""
     run_dir = _run_dir(run_cfg)
@@ -136,8 +174,14 @@ class SweepFailedError(Exception):
     """Raised when an experiment in a sweep fails, stopping the sweep."""
 
 
-def _run_single(run_cfg: "DictConfig", label: str) -> None:
-    """Run a single experiment, converting any failure to a SweepFailedError."""
+def _run_single(
+    run_cfg: "DictConfig", label: str, keep_resume: bool = False,
+) -> None:
+    """Run a single experiment, converting any failure to a SweepFailedError.
+
+    On success, the run's resume checkpoints are deleted unless
+    ``keep_resume`` is set (see :func:`_remove_resume_checkpoints`).
+    """
     from scripts.run_experiment import run
 
     try:
@@ -147,9 +191,13 @@ def _run_single(run_cfg: "DictConfig", label: str) -> None:
         raise SweepFailedError(
             f"Experiment failed: {label} — {type(exc).__name__}: {exc}"
         ) from exc
+    if not keep_resume:
+        _remove_resume_checkpoints(run_cfg)
 
 
-def run_core_factorial(cfg: dict, resume: bool = False) -> None:
+def run_core_factorial(
+    cfg: dict, resume: bool = False, keep_resume: bool = False,
+) -> None:
     """Run all cells of the core 2x2 factorial."""
     for cell_name, cell_cfg in cfg["cells"].items():
         for run_seed in cfg["run_seeds"]:
@@ -170,15 +218,18 @@ def run_core_factorial(cfg: dict, resume: bool = False) -> None:
                 status = _run_status(run_cfg) if resume else "new"
                 if status == "complete":
                     logger.info("SKIP (complete): %s", _run_dir(run_cfg))
+                    _finish_skipped(run_cfg, keep_resume)
                     continue
                 if status == "interrupted":
                     logger.info("RESUME (from checkpoint): %s", _run_dir(run_cfg))
                 else:
                     logger.info("START (new): %s", _run_dir(run_cfg))
-                _run_single(run_cfg, label)
+                _run_single(run_cfg, label, keep_resume)
 
 
-def run_extended_grid(cfg: dict, resume: bool = False) -> None:
+def run_extended_grid(
+    cfg: dict, resume: bool = False, keep_resume: bool = False,
+) -> None:
     """Run all cells of the extended 4x4 factorial."""
     for data_level in cfg["data_levels"]:
         for network_level in cfg["network_levels"]:
@@ -202,15 +253,18 @@ def run_extended_grid(cfg: dict, resume: bool = False) -> None:
                     status = _run_status(run_cfg) if resume else "new"
                     if status == "complete":
                         logger.info("SKIP (complete): %s", _run_dir(run_cfg))
+                        _finish_skipped(run_cfg, keep_resume)
                         continue
                     if status == "interrupted":
                         logger.info("RESUME (from checkpoint): %s", _run_dir(run_cfg))
                     else:
                         logger.info("START (new): %s", _run_dir(run_cfg))
-                    _run_single(run_cfg, label)
+                    _run_single(run_cfg, label, keep_resume)
 
 
-def run_pout_sweep(cfg: dict, resume: bool = False) -> None:
+def run_pout_sweep(
+    cfg: dict, resume: bool = False, keep_resume: bool = False,
+) -> None:
     """Run parametric p_out sweep."""
     total = (
         len(cfg["data_levels"]) * len(cfg["p_out_values"])
@@ -248,6 +302,7 @@ def run_pout_sweep(cfg: dict, resume: bool = False) -> None:
                             "[%d/%d] SKIP (complete): %s",
                             skipped + done, total, label,
                         )
+                        _finish_skipped(run_cfg, keep_resume)
                         continue
 
                     if status == "interrupted":
@@ -261,7 +316,7 @@ def run_pout_sweep(cfg: dict, resume: bool = False) -> None:
                             skipped + done + 1, total, label,
                         )
 
-                    _run_single(run_cfg, label)
+                    _run_single(run_cfg, label, keep_resume)
                     done += 1
 
     logger.info(
@@ -292,7 +347,9 @@ def robustness_overrides(
     ]
 
 
-def run_robustness_check(cfg: dict, resume: bool = False) -> None:
+def run_robustness_check(
+    cfg: dict, resume: bool = False, keep_resume: bool = False,
+) -> None:
     """Run every 2x2 sub-experiment of the robustness check."""
     logger.info("Robustness check: running each sub-experiment...")
     for check_name, check_cfg in cfg["checks"].items():
@@ -312,12 +369,13 @@ def run_robustness_check(cfg: dict, resume: bool = False) -> None:
                         status = _run_status(run_cfg) if resume else "new"
                         if status == "complete":
                             logger.info("SKIP (complete): %s", _run_dir(run_cfg))
+                            _finish_skipped(run_cfg, keep_resume)
                             continue
                         if status == "interrupted":
                             logger.info("RESUME (from checkpoint): %s", _run_dir(run_cfg))
                         else:
                             logger.info("START (new): %s", _run_dir(run_cfg))
-                        _run_single(run_cfg, label)
+                        _run_single(run_cfg, label, keep_resume)
 
 
 def _build_config(overrides: list) -> "DictConfig":
@@ -345,6 +403,14 @@ def main() -> None:
         "--resume", action="store_true",
         help="Skip completed runs and resume interrupted ones from checkpoint.",
     )
+    parser.add_argument(
+        "--keep-resume-checkpoints", action="store_true",
+        help=(
+            "Keep each finished run's resume_checkpoints/ (~1.4 GB per file). "
+            "By default they are deleted once summary.json and "
+            "drift_metrics.h5 exist; results and checkpoints/ are kept."
+        ),
+    )
     args = parser.parse_args()
 
     config_path = (
@@ -358,13 +424,25 @@ def main() -> None:
 
     try:
         if args.experiment.startswith("core_factorial"):
-            run_core_factorial(cfg, resume=args.resume)
+            run_core_factorial(
+                cfg, resume=args.resume,
+                keep_resume=args.keep_resume_checkpoints,
+            )
         elif args.experiment == "extended_grid":
-            run_extended_grid(cfg, resume=args.resume)
+            run_extended_grid(
+                cfg, resume=args.resume,
+                keep_resume=args.keep_resume_checkpoints,
+            )
         elif args.experiment.startswith("pout_sweep"):
-            run_pout_sweep(cfg, resume=args.resume)
+            run_pout_sweep(
+                cfg, resume=args.resume,
+                keep_resume=args.keep_resume_checkpoints,
+            )
         elif args.experiment == "robustness_check":
-            run_robustness_check(cfg, resume=args.resume)
+            run_robustness_check(
+                cfg, resume=args.resume,
+                keep_resume=args.keep_resume_checkpoints,
+            )
     except SweepFailedError:
         sys.exit(1)
 
