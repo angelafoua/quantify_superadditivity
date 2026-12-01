@@ -184,6 +184,11 @@ def _run_single(
     """
     from scripts.run_experiment import run
 
+    # run() deletes resume checkpoints itself unless told to keep them.
+    OmegaConf.update(
+        run_cfg, "storage.delete_resume_on_finish", not keep_resume,
+        force_add=True,
+    )
     try:
         run(run_cfg)
     except Exception as exc:

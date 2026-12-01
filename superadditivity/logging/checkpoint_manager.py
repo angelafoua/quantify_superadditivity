@@ -17,12 +17,21 @@ from superadditivity.utils.io import ensure_dir
 logger = logging.getLogger(__name__)
 
 
+#: Top-level config sections that do not affect results (disk usage only).
+#: They are left out of the hash, so changing them never invalidates a
+#: finished run or blocks resuming an interrupted one.
+HASH_EXCLUDED_KEYS = frozenset({"storage"})
+
+
 def _config_hash(config: dict) -> str:
     """Deterministic SHA-256 of a JSON-serialisable config dict.
 
     Used to detect incompatible configuration changes between the run that
-    saved the checkpoint and the run that tries to resume from it.
+    saved the checkpoint and the run that tries to resume from it. Keys in
+    :data:`HASH_EXCLUDED_KEYS` are ignored.
     """
+    if isinstance(config, dict):
+        config = {k: v for k, v in config.items() if k not in HASH_EXCLUDED_KEYS}
     raw = json.dumps(config, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -120,7 +129,8 @@ class TrainingCheckpointManager:
     config_dict:
         The resolved Hydra config dict, used to compute a compatibility hash.
     keep_last:
-        Number of most recent resume checkpoints to keep.
+        Number of most recent resume checkpoints to keep. :meth:`find_latest`
+        only ever reads the newest file, so 1 is enough (saves are atomic).
     """
 
     FILENAME_PREFIX = "resume_ckpt"
@@ -129,7 +139,7 @@ class TrainingCheckpointManager:
         self,
         output_dir: str,
         config_dict: Optional[dict] = None,
-        keep_last: int = 2,
+        keep_last: int = 1,
     ) -> None:
         self.output_dir = ensure_dir(Path(output_dir))
         self._config_hash = _config_hash(config_dict) if config_dict else ""
@@ -370,6 +380,22 @@ class TrainingCheckpointManager:
             for i, state in enumerate(ckpt["rng_torch_cuda"]):
                 torch.cuda.set_rng_state(state, i)
         logger.info("RNG states restored.")
+
+    def remove_all(self) -> int:
+        """Delete every resume checkpoint (and temp file); return bytes freed.
+
+        Other files in the directory are left alone; the directory is
+        removed only if it ends up empty.
+        """
+        freed = 0
+        for pattern in (f"{self.FILENAME_PREFIX}_r*.pt", f"{self.FILENAME_PREFIX}_r*.pt.tmp"):
+            for path in self.output_dir.glob(pattern):
+                freed += path.stat().st_size
+                path.unlink(missing_ok=True)
+        self._saved_rounds = []
+        if self.output_dir.is_dir() and not any(self.output_dir.iterdir()):
+            self.output_dir.rmdir()
+        return freed
 
     # ------------------------------------------------------------------
     # Retention

@@ -372,9 +372,15 @@ def run(cfg: DictConfig) -> dict:
         ),
     )
 
-    checkpoint_mgr = CheckpointManager(
-        output_dir=str(output_dir / "checkpoints"),
-        community_assignments=community_arr,
+    storage_cfg = cfg.get("storage", {}) or {}
+    checkpoint_mgr = (
+        CheckpointManager(
+            output_dir=str(output_dir / "checkpoints"),
+            community_assignments=community_arr,
+            keep_last=int(storage_cfg.get("community_checkpoints_keep_last", 1)),
+        )
+        if storage_cfg.get("community_checkpoints", False)
+        else None
     )
 
     # ---- Resume manager ----
@@ -382,6 +388,7 @@ def run(cfg: DictConfig) -> dict:
     resume_mgr = TrainingCheckpointManager(
         output_dir=str(output_dir / "resume_checkpoints"),
         config_dict=config_dict,
+        keep_last=int(storage_cfg.get("resume_checkpoints_keep_last", 1)),
     )
 
     metadata = MetadataStore(str(output_dir / "metadata.json"))
@@ -470,6 +477,12 @@ def run(cfg: DictConfig) -> dict:
         **final_drift_metrics,
     }
     save_json(summary, output_dir / "summary.json")
+
+    # Results are on disk; the resume state (~1.4 GB per file) is no longer needed.
+    if storage_cfg.get("delete_resume_on_finish", True):
+        freed = resume_mgr.remove_all()
+        if freed:
+            logger.info("Removed resume checkpoints (%.2f GB)", freed / 1e9)
 
     logger.info("Experiment complete. Wall time: %.1fs", summary["wall_time"])
     logger.info("Output: %s", output_dir)

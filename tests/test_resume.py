@@ -781,3 +781,28 @@ class TestInterruptedFinalWrites:
         run_dir.mkdir(parents=True)
         save_json({"total_rounds": 500}, run_dir / "summary.json")
         assert not _is_complete(cfg)
+
+
+class TestStorageSettings:
+    """Disk-usage settings must not change results bookkeeping."""
+
+    def test_storage_section_excluded_from_hash(self):
+        from superadditivity.logging.checkpoint_manager import _config_hash
+
+        base = {"training": {"total_rounds": 500}, "run_seed": 42}
+        with_storage = {**base, "storage": {"community_checkpoints": True}}
+        assert _config_hash(base) == _config_hash(with_storage)
+
+    def test_default_keeps_one_resume_checkpoint(self, tmp_path):
+        from superadditivity.logging.checkpoint_manager import TrainingCheckpointManager
+
+        assert TrainingCheckpointManager(str(tmp_path)).keep_last == 1
+
+    def test_remove_all_frees_resume_files_only(self, tmp_path):
+        from superadditivity.logging.checkpoint_manager import TrainingCheckpointManager
+
+        mgr = TrainingCheckpointManager(str(tmp_path / "r"))
+        (tmp_path / "r" / "resume_ckpt_r0499.pt").write_bytes(b"x" * 20)
+        (tmp_path / "r" / "resume_ckpt_r0500.pt.tmp").write_bytes(b"x" * 5)
+        assert mgr.remove_all() == 25
+        assert not (tmp_path / "r").exists()
