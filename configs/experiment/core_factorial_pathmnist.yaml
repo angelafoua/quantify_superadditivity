@@ -1,0 +1,36 @@
+# Core 2x2 factorial on PathMNIST: checks whether the CIFAR-100 result
+# (superadditive drift) also holds on a medical-imaging dataset.
+#   Factor A (data): IID vs Non-IID (alpha=0.5)
+#   Factor B (network): Dense (ER) vs Community (SBM medium)
+#
+# 3 run_seeds x 1 graph_seed per cell = 3 runs per cell = 12 total.
+# 3 run seeds is the minimum for the paired interaction test.
+
+experiment_name: core_factorial_pathmnist
+
+cells:
+  A_iid_er:
+    data: pathmnist_iid
+    graph: erdos_renyi
+    label: "IID + Dense"
+
+  B_noniid_er:
+    data: pathmnist_noniid
+    graph: erdos_renyi
+    label: "Non-IID + Dense"
+
+  C_iid_sbm:
+    data: pathmnist_iid
+    graph: sbm_medium
+    label: "IID + Community"
+
+  D_noniid_sbm:
+    data: pathmnist_noniid
+    graph: sbm_medium
+    label: "Non-IID + Community"
+
+run_seeds: [42, 123, 456]
+graph_seeds: [100]
+
+model: resnet18
+training: default
