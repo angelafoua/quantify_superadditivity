@@ -1,0 +1,38 @@
+# Core 2x2 factorial on DomainNet-126 (clipart): checks whether the CIFAR-100
+# result (superadditive drift) also holds on a third dataset.
+#   Factor A (data): IID vs Non-IID (alpha=0.5)
+#   Factor B (network): Dense (ER) vs Community (SBM medium)
+#
+# Data must already be at data/DomainNet-126 (scripts/download_domainnet126.py).
+# Its 4 class clusters are alphabetical groups, not semantic ones.
+# 3 run_seeds x 1 graph_seed per cell = 3 runs per cell = 12 total
+# (about 2-2.5 h per run: JPEG decoding makes evaluation slower than CIFAR).
+
+experiment_name: core_factorial_domainnet126
+
+cells:
+  A_iid_er:
+    data: domainnet126_iid
+    graph: erdos_renyi
+    label: "IID + Dense"
+
+  B_noniid_er:
+    data: domainnet126_noniid
+    graph: erdos_renyi
+    label: "Non-IID + Dense"
+
+  C_iid_sbm:
+    data: domainnet126_iid
+    graph: sbm_medium
+    label: "IID + Community"
+
+  D_noniid_sbm:
+    data: domainnet126_noniid
+    graph: sbm_medium
+    label: "Non-IID + Community"
+
+run_seeds: [42, 123, 456]
+graph_seeds: [100]
+
+model: resnet18
+training: default
