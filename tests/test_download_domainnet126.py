@@ -16,6 +16,7 @@ _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "download_domainn
 _spec = importlib.util.spec_from_file_location("download_domainnet126", _SCRIPT)
 dl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dl)  # type: ignore[union-attr]
+_KNOWN_ZIP_SHA256 = dl.KNOWN_ZIP_SHA256  # saved before the fixture clears it
 
 CLASSES: List[str] = [f"class_{i:03d}" for i in range(dl.NUM_CLASSES)]
 EXTRA: List[str] = ["zz_extra_a", "zz_extra_b"]
@@ -59,6 +60,7 @@ def _no_network(monkeypatch):
         raise AssertionError("network access attempted")
 
     monkeypatch.setattr(dl, "fetch_list", fake_fetch)
+    monkeypatch.setattr(dl, "KNOWN_ZIP_SHA256", None)  # synthetic zips differ
     monkeypatch.setattr(dl, "download", no_download)
 
 
@@ -157,8 +159,29 @@ def test_list_parsing_rejects_bad_lines():
         dl.parse_list("clipart/a/x.png 0\n")
 
 
+def test_wrong_release_rejected(tmp_path):
+    """A VisDA-style zip (anonymised folders) fails with a clear message."""
+    data_dir, extra_dir = _dirs(tmp_path)
+    z = tmp_path / "visda.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("clipart/test/trunk00/abc.jpg", _png())
+    with pytest.raises(dl.InstallError, match="wrong file"):
+        dl.install(data_dir, extra_dir, z, None)
+    assert not data_dir.exists()
+
+
+def test_known_sha256_used_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(dl, "KNOWN_ZIP_SHA256", "e" * 64)
+    data_dir, _ = _dirs(tmp_path)
+    z = _make_zip(tmp_path / "clipart.zip")
+    with pytest.raises(dl.InstallError, match="SHA-256 mismatch"):
+        dl.check_zip_hash(z, data_dir, None)
+
+
 def test_pinned_list_constants():
     assert dl.LIST_COMMIT in dl.LIST_URL
     assert dl.LIST_URL.startswith("https://")
     assert dl.ZIP_URLS[0].startswith("https://")
+    assert all("/groundtruth/" in u for u in dl.ZIP_URLS)
+    assert len(_KNOWN_ZIP_SHA256 or "") == 64
     assert len(dl.LIST_SHA256) == 64

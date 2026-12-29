@@ -23,8 +23,11 @@ The official image host serves the zip over plain HTTP, so the file is
 treated as untrusted until checked:
 
 * HTTPS is tried first; HTTP is used only as a fallback, with a warning.
-* The zip's SHA-256 is recorded on first install. Later installs must match
-  it (or ``--sha256``), otherwise the script stops.
+* The zip's SHA-256 must match ``--sha256``, the fingerprint recorded by an
+  earlier install, or the known fingerprint of the official file, otherwise
+  the script stops.
+* The zip must contain every image in the list file; a wrong release (such as
+  the VisDA-2019 challenge version) is rejected before extraction.
 * Extraction never uses ``unzip``. Only ``clipart/<class>/<image>`` entries
   with an image extension are accepted. Absolute paths, ``..``, symlinks,
   other file types and oversized archives abort the whole install.
@@ -60,9 +63,18 @@ from typing import Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
+# The labelled DomainNet release (class-named folders). The clipart.zip one
+# folder up is the VisDA-2019 challenge version (anonymised train/test/trunkNN
+# folders) and does not contain the listed images.
 ZIP_URLS: Tuple[str, ...] = (
-    "https://csr.bu.edu/ftp/visda/2019/multi-source/clipart.zip",
-    "http://csr.bu.edu/ftp/visda/2019/multi-source/clipart.zip",
+    "https://csr.bu.edu/ftp/visda/2019/multi-source/groundtruth/clipart.zip",
+    "http://csr.bu.edu/ftp/visda/2019/multi-source/groundtruth/clipart.zip",
+)
+#: SHA-256 of the groundtruth clipart.zip (downloaded over HTTPS, 2026-12-29,
+#: and confirmed to contain all 18,703 listed images). Used when neither
+#: --sha256 nor a recorded fingerprint is given.
+KNOWN_ZIP_SHA256: Optional[str] = (
+    "f8f248a3e8bbc9868c523ae24e6601b4c2ad102afc60c0efeb4f3255df22354d"
 )
 LIST_COMMIT = "ee04dddc846eec12eff1cbf2b0fa746945c2b173"
 LIST_URL = (
@@ -142,7 +154,7 @@ def check_zip_hash(zip_path: Path, data_dir: Path, expected: Optional[str]) -> s
     actual = sha256_of(zip_path)
     recorded_file = data_dir / SHA_FILE
     recorded = recorded_file.read_text().split()[0] if recorded_file.exists() else None
-    reference = (expected or recorded or "").lower() or None
+    reference = (expected or recorded or KNOWN_ZIP_SHA256 or "").lower() or None
     if reference and actual != reference:
         raise InstallError(
             f"SHA-256 mismatch for {zip_path}:\n  expected {reference}\n"
@@ -153,7 +165,8 @@ def check_zip_hash(zip_path: Path, data_dir: Path, expected: Optional[str]) -> s
         logger.info("Zip SHA-256 matches: %s", actual)
     else:
         logger.info(
-            "Zip SHA-256 (first install, record it in your notes): %s", actual,
+            "Zip SHA-256 (no reference to compare; record it in your notes): %s",
+            actual,
         )
     return actual
 
@@ -243,7 +256,22 @@ def check_members(zf: zipfile.ZipFile) -> List[zipfile.ZipInfo]:
     return images
 
 
-def extract(zip_path: Path, staging: Path, listed: Set[str]) -> Tuple[int, int]:
+def check_listed_present(zf: zipfile.ZipFile, listed_paths: List[str]) -> None:
+    """Stop unless every listed image is in the zip (catches a wrong release)."""
+    names = set(zf.namelist())
+    missing = [p for p in listed_paths if p not in names]
+    if missing:
+        raise InstallError(
+            f"{len(missing)} of {len(listed_paths)} listed images are not in the "
+            f"zip (e.g. {missing[0]!r}). This is probably the wrong file: the "
+            "VisDA-2019 challenge clipart.zip has anonymised train/test folders. "
+            "Use the labelled release from .../multi-source/groundtruth/clipart.zip."
+        )
+
+
+def extract(
+    zip_path: Path, staging: Path, listed: Set[str], listed_paths: List[str],
+) -> Tuple[int, int]:
     """Extract images into ``staging/main`` (listed classes) and ``staging/extra``.
 
     Files are written by this function from validated names only, never by
@@ -251,6 +279,7 @@ def extract(zip_path: Path, staging: Path, listed: Set[str]) -> Tuple[int, int]:
     """
     n_main = n_extra = 0
     with zipfile.ZipFile(zip_path) as zf:
+        check_listed_present(zf, listed_paths)
         images = check_members(zf)
         logger.info("Zip checked: %d images, all entries safe.", len(images))
         for info in images:
@@ -324,7 +353,9 @@ def install(
     with tempfile.TemporaryDirectory(dir=data_dir.parent, prefix=".domainnet_tmp_") as tmp:
         tmp_path = Path(tmp)
         list_text = fetch_list(tmp_path / LIST_FILE)
-        listed = set(parse_list(list_text))
+        parsed = parse_list(list_text)
+        listed = set(parsed)
+        listed_paths = [p for paths in parsed.values() for p in paths]
 
         if zip_arg is None:
             zip_path = tmp_path / "clipart.zip"
@@ -336,7 +367,7 @@ def install(
         sha = check_zip_hash(zip_path, data_dir, expected_sha)
 
         staging = tmp_path / "staging"
-        n_main, n_extra = extract(zip_path, staging, listed)
+        n_main, n_extra = extract(zip_path, staging, listed, listed_paths)
         logger.info(
             "Extracted %d images for the %d listed classes and %d for other classes.",
             n_main, NUM_CLASSES, n_extra,
